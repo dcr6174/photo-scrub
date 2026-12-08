@@ -4,6 +4,7 @@ import { cleanBytes, MIME } from './lib/clean';
 import { cleanName, formatBytes, uniqueNames } from './lib/filename';
 import { diffReports, inspect, mapLink, privacyFindings, revealChips, type Report } from './lib/inspect';
 import { applyEffect, type Effect } from './lib/redact';
+import { verdictOf } from './lib/verdict';
 
 // ------------------------------------------------------------------ state
 
@@ -32,6 +33,7 @@ const items: Item[] = [];
 let selectedId: string | null = null;
 let selectedBox: string | null = null;
 const settings = { effect: 'blur' as Effect, strength: 8 };
+let redactOpen = false;
 
 // ------------------------------------------------------------------ dom helpers
 
@@ -50,6 +52,31 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
+const ICONS = {
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+  check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  tick: '<path d="M20 6 9 17l-5-5"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  x: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.2-8.6"/>',
+};
+
+/** Inline stroke icon (static markup from the table above). */
+function icon(name: keyof typeof ICONS, cls = 'i'): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const intro = $('intro');
+const facts = $('facts');
 const drop = $('drop');
 const fileInput = $<HTMLInputElement>('file');
 const workspace = $('workspace');
@@ -74,7 +101,8 @@ async function addFiles(files: Iterable<File>) {
     items.push(item);
   }
   workspace.hidden = false;
-  drop.classList.add('compact');
+  intro.hidden = true;
+  facts.hidden = true;
   renderRows();
   if (!selectedId || !items.some((i) => i.id === selectedId)) select(items.find((i) => !i.error)?.id ?? items[0].id);
 }
@@ -97,14 +125,19 @@ for (const t of [drop, document.body]) {
   t.addEventListener('dragover', (e) => {
     e.preventDefault();
     drop.classList.add('over');
+    document.body.classList.add('dragging');
   });
   t.addEventListener('dragleave', (e) => {
-    if (e.target === drop || e.target === document.body) drop.classList.remove('over');
+    if (e.target === drop || e.target === document.body || !(e as DragEvent).relatedTarget) {
+      drop.classList.remove('over');
+      document.body.classList.remove('dragging');
+    }
   });
   t.addEventListener('drop', (e) => {
     e.preventDefault();
     e.stopPropagation();
     drop.classList.remove('over');
+    document.body.classList.remove('dragging');
     const files = (e as DragEvent).dataTransfer?.files;
     if (files) addFiles(files);
   });
@@ -121,53 +154,162 @@ $('sample').addEventListener('click', async (e) => {
   addFiles([new File([blob], 'sample-holiday.jpg', { type: 'image/jpeg', lastModified: Date.UTC(2026, 2, 14) })]);
 });
 
-// ------------------------------------------------------------------ table
+$('add-more').addEventListener('click', () => fileInput.click());
 
-function statusOf(item: Item): { text: string; cls: string } {
-  if (item.error) return { text: item.error, cls: 'bad' };
-  if (item.busy) return { text: 'Cleaning…', cls: 'busy' };
-  if (item.cleaned) {
-    const n = item.cleaned.removed.length;
-    return { text: `Clean · ${n} block${n === 1 ? '' : 's'} removed${item.cleaned.reencoded ? ' · re-encoded' : ' · lossless'}`, cls: 'ok' };
-  }
-  if (item.report.format === 'heic') return { text: 'Needs conversion to JPEG', cls: 'warn' };
-  if (item.report.error) return { text: `Could not fully read: ${item.report.error}`, cls: 'warn' };
-  const n = privacyFindings(item.report).length;
-  return n ? { text: `${n} item${n === 1 ? '' : 's'} found`, cls: 'warn' } : { text: 'No hidden metadata found', cls: 'ok' };
+const optionsBtn = $('options-toggle');
+optionsBtn.addEventListener('click', () => setOptions($('options').hidden));
+function setOptions(open: boolean) {
+  $('options').hidden = !open;
+  optionsBtn.setAttribute('aria-expanded', String(open));
+}
+
+// ------------------------------------------------------------------ list (batch)
+
+const HIGH_CHIPS = new Set(['Location', 'Serial no.', 'Name', 'HEIC']);
+
+function chipsFor(item: Item, max: number): HTMLElement[] {
+  if (item.busy) return [el('span', { class: 'chip' }, icon('loader', 'i spin'), 'Cleaning…')];
+  if (item.cleaned) return [el('span', { class: 'chip chip-ok' }, icon('tick'), item.cleaned.reencoded ? 'Clean · re-encoded' : 'Clean')];
+  if (item.error) return [el('span', { class: 'chip chip-bad', title: item.error }, item.report.format === 'unknown' ? 'Not supported' : 'Could not clean')];
+  if (item.report.format === 'heic') return [el('span', { class: 'chip chip-high' }, 'HEIC · needs converting')];
+  const chips = revealChips(item.report);
+  if (!chips.length) return [el('span', { class: 'chip chip-ok' }, icon('tick'), 'Nothing found')];
+  const shown = chips.slice(0, max).map((c) => el('span', { class: `chip ${HIGH_CHIPS.has(c) ? 'chip-high' : ''}` }, c));
+  if (chips.length > max) shown.push(el('span', { class: 'chip chip-more', title: chips.slice(max).join(', ') }, `+${chips.length - max}`));
+  return shown;
 }
 
 function renderRows() {
+  const batch = items.length > 1;
+  workspace.classList.toggle('is-batch', batch);
+  $('batch').hidden = !batch;
   rows.replaceChildren(
     ...items.map((item) => {
-      const chips = revealChips(item.report);
-      const st = statusOf(item);
-      const thumb = item.thumbUrl ? el('img', { src: item.thumbUrl, alt: '', loading: 'lazy' }) : el('span', { class: 'thumb-ph' }, item.report.format.toUpperCase());
-      const tr = el(
-        'tr',
-        { class: item.id === selectedId ? 'selected' : '', 'data-id': item.id },
+      const selected = item.id === selectedId;
+      const thumb = item.thumbUrl ? el('img', { src: item.thumbUrl, alt: '', loading: 'lazy' }) : el('span', { class: 'thumb-ph' }, item.report.format === 'unknown' ? '?' : item.report.format.toUpperCase());
+      const meta = `${item.report.format === 'unknown' ? 'Unknown' : item.report.format.toUpperCase()} · ${formatBytes(item.file.size)}${item.boxes.length ? ` · ${plural(item.boxes.length, 'area')} covered` : ''}`;
+      return el(
+        'li',
+        { class: `row${selected ? ' selected' : ''}`, 'data-id': item.id },
         el(
-          'td',
-          { class: 'name-cell' },
+          'button',
+          { type: 'button', class: 'row-main', 'aria-current': selected ? 'true' : false, onclick: () => select(item.id) },
           el('span', { class: 'thumb' }, thumb),
-          el('span', { class: 'name-wrap' }, el('span', { class: 'fname', title: item.file.name }, item.file.name), el('span', { class: 'muted small' }, `${item.report.format.toUpperCase()} · ${formatBytes(item.file.size)}${item.boxes.length ? ` · ${item.boxes.length} area${item.boxes.length === 1 ? '' : 's'} covered` : ''}`)),
+          el('span', { class: 'row-text' }, el('span', { class: 'fname', title: item.file.name }, item.file.name), el('span', { class: 'row-meta' }, meta)),
         ),
-        el('td', { class: 'chips-cell' }, ...(chips.length ? chips.map((c) => el('span', { class: `chip ${c === 'Location' || c === 'Serial no.' || c === 'Name' || c === 'HEIC' ? 'chip-high' : ''}` }, c)) : [el('span', { class: 'muted small' }, 'Nothing personal')])),
-        el('td', {}, el('span', { class: `status ${st.cls}` }, st.text)),
+        el('div', { class: 'row-chips' }, ...chipsFor(item, 3)),
         el(
-          'td',
-          { class: 'act-cell' },
-          el('button', { type: 'button', class: 'btn btn-small btn-ghost', onclick: () => select(item.id) }, 'Review'),
-          item.cleaned ? el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => download(item.cleaned!.blob, item.cleaned!.name), 'aria-label': `Download ${item.cleaned.name}` }, 'Download') : null,
+          'div',
+          { class: 'row-act' },
+          item.cleaned
+            ? el('button', { type: 'button', class: 'btn btn-ghost btn-small btn-icon', onclick: () => download(item.cleaned!.blob, item.cleaned!.name), 'aria-label': `Download ${item.cleaned.name}`, title: 'Download' }, icon('download'))
+            : null,
         ),
       );
-      tr.addEventListener('click', (e) => {
-        if (!(e.target as HTMLElement).closest('button')) select(item.id);
-      });
-      return tr;
     }),
   );
-  $<HTMLButtonElement>('zip').disabled = !items.some((i) => i.cleaned);
+
+  const usable = items.filter((i) => i.report.format !== 'unknown');
+  const cleanedN = items.filter((i) => i.cleaned).length;
+  const allClean = usable.length > 0 && usable.every((i) => i.cleaned);
+  const zip = $<HTMLButtonElement>('zip');
+  const cleanAll = $<HTMLButtonElement>('clean-all');
+  zip.disabled = !cleanedN;
+  zip.className = `btn ${allClean ? 'btn-primary' : 'btn-ghost'}`;
+  cleanAll.hidden = allClean;
+  $('batch-title').textContent = plural(items.length, 'photo');
+  const withFindings = usable.filter((i) => privacyFindings(i.report).length).length;
+  const withLoc = usable.filter((i) => i.report.gps || i.report.format === 'heic').length;
+  const parts = allClean
+    ? ['All clean. Download them as a ZIP or one by one.']
+    : [`${withFindings} of ${items.length} have hidden details`, withLoc ? `${withLoc} show${withLoc === 1 ? 's' : ''} a location` : '', cleanedN ? `${cleanedN} cleaned` : ''].filter(Boolean);
+  $('batch-sum').textContent = parts.join(' · ');
+
+  const item = current();
+  if (item) {
+    renderVerdict(item);
+    renderDiff(item);
+  }
 }
+
+// ------------------------------------------------------------------ verdict
+
+function renderVerdict(item: Item) {
+  const batch = items.length > 1;
+  const v = verdictOf(item.report);
+  let tone: string = v.tone;
+  let title = v.title;
+  let sub = v.sub;
+  if (item.cleaned) {
+    const c = item.cleaned;
+    const ids = new Set(privacyFindings(item.report).map((f) => f.id));
+    const removed = diffReports(item.report, c.report).filter((d) => d.after === null && ids.has(d.id)).length;
+    tone = 'ok';
+    title = removed ? `Clean. ${plural(removed, 'hidden detail')} removed` : 'Clean. There was nothing to remove';
+    sub = `Saved as ${c.name} · ${formatBytes(c.blob.size)} · ${c.reencoded ? 're-encoded' : 'image data unchanged'}`;
+  } else if (item.error && item.report.format !== 'unknown') {
+    tone = 'error';
+    title = 'This photo could not be cleaned';
+    sub = item.error;
+  }
+  const card = $('verdict');
+  card.dataset.tone = tone;
+  const iconName = tone === 'ok' ? 'check' : tone === 'error' ? 'x' : tone === 'medium' ? 'info' : item.report.gps && tone === 'high' ? 'pin' : 'alert';
+  $('verdict-icon').replaceChildren(icon(iconName));
+  $('verdict-title').textContent = title;
+  $('verdict-sub').textContent = sub;
+  const chipList = $('verdict-chips');
+  const showChips = !item.cleaned && !item.error && v.count > 0;
+  chipList.hidden = !showChips;
+  chipList.replaceChildren(...(showChips ? chipsFor(item, 5).map((c) => el('li', {}, c)) : []));
+
+  const note = $('verdict-note');
+  const sideways = !item.cleaned && (item.report.orientation ?? 1) !== 1 && !optRotate.checked;
+  note.hidden = !sideways;
+
+  const btn = $<HTMLButtonElement>('clean-one');
+  const primary = !batch && !item.cleaned;
+  btn.className = `btn ${primary ? 'btn-primary' : 'btn-ghost'} btn-lg wide`;
+  btn.disabled = !!item.busy || item.report.format === 'unknown';
+  btn.hidden = item.report.format === 'unknown';
+  $('clean-one-label').textContent = item.busy ? 'Cleaning…' : item.cleaned ? (batch ? 'Download this photo' : 'Download again') : batch ? 'Clean & download this photo' : 'Clean & download';
+
+  const n = privacyFindings(item.report).length;
+  $('details-count').textContent = n ? String(n) : '';
+  $('details').hidden = item.report.format === 'unknown';
+  updateRedactToggle(item);
+}
+
+function updateRedactToggle(item: Item) {
+  const t = $<HTMLButtonElement>('redact-toggle');
+  t.hidden = item.bitmap === null || item.report.format === 'unknown';
+  t.setAttribute('aria-expanded', String(redactOpen));
+  t.classList.toggle('active', redactOpen);
+  $('redact-label').textContent = redactOpen ? 'Done covering' : item.boxes.length ? `Cover faces & plates (${item.boxes.length})` : 'Cover faces & plates';
+}
+
+function setRedact(open: boolean) {
+  redactOpen = open;
+  $('redact-bar').hidden = !open;
+  $('redact-foot').hidden = !open;
+  overlay.classList.toggle('active', open);
+  if (!open) {
+    selectedBox = null;
+    renderBoxes();
+  }
+  const item = current();
+  if (item) updateRedactToggle(item);
+}
+
+$('redact-toggle').addEventListener('click', () => {
+  setRedact(!redactOpen);
+  if (redactOpen && window.matchMedia('(max-width: 900px)').matches) $('editor').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+$('verdict-fix').addEventListener('click', () => {
+  setOptions(true);
+  optRotate.focus();
+  $('options').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
 
 // ------------------------------------------------------------------ detail
 
@@ -181,7 +323,9 @@ async function select(id: string) {
   if (!item) return;
   detail.hidden = false;
   $('detail-name').textContent = item.file.name;
+  $('detail-dims').textContent = '';
   renderReveals(item);
+  renderVerdict(item);
   renderDiff(item);
   $('detect-status').textContent = '';
   if (item.bitmap === undefined) {
@@ -195,9 +339,17 @@ async function select(id: string) {
   const editorPanel = document.querySelector('.editor-panel') as HTMLElement;
   editorPanel.classList.toggle('no-image', !item.bitmap);
   $('detail-dims').textContent = item.bitmap ? `${item.bitmap.width} × ${item.bitmap.height}` : '';
-  if (!item.bitmap) {
-    $('detect-status').textContent = item.report.format === 'heic' ? 'This browser cannot open HEIC photos. Convert to JPEG first (on iPhone: Settings, Camera, Formats, Most Compatible), or try Safari.' : 'This browser cannot display this image.';
-  }
+  const msg = $('stage-msg');
+  msg.hidden = !!item.bitmap;
+  msg.textContent = item.bitmap
+    ? ''
+    : item.report.format === 'heic'
+      ? 'This browser cannot show HEIC photos. Convert to JPEG first (on iPhone: Settings, Camera, Formats, Most Compatible), or try Safari.'
+      : item.report.format === 'unknown'
+        ? 'This file is not a JPEG, PNG, WebP or HEIC photo.'
+        : 'This browser cannot display this image.';
+  if (!item.bitmap && redactOpen) setRedact(false);
+  updateRedactToggle(item);
   drawPreview();
   renderBoxes();
 }
@@ -213,14 +365,14 @@ function renderReveals(item: Item) {
       el(
         'div',
         { class: 'gps-card' },
-        el('div', { class: 'gps-icon', 'aria-hidden': 'true' }, '⌖'),
+        el('div', { class: 'gps-icon' }, icon('pin')),
         el(
           'div',
           {},
           el('strong', {}, 'This photo shows where it was taken'),
           el('div', { class: 'coords', id: 'gps-coords' }, `${g.lat.toFixed(6)}, ${g.lon.toFixed(6)}`),
           el('a', { href: mapLink(g), target: '_blank', rel: 'noopener noreferrer' }, 'Open in OpenStreetMap ↗'),
-          el('div', { class: 'muted small' }, 'Opening the map sends these coordinates to openstreetmap.org. Photo Scrub itself never contacts any site.'),
+          el('div', { class: 'gps-fine' }, 'Opening the map sends these coordinates to openstreetmap.org. Photo Scrub itself never contacts any site.'),
         ),
       ),
     );
@@ -284,9 +436,8 @@ function renderDiff(item: Item) {
           ),
         )
       : el('p', { class: 'empty' }, 'There was nothing to remove.'),
-    el('p', { class: 'muted small', id: 'clean-summary' }, `${item.cleaned.name} · ${formatBytes(item.cleaned.blob.size)} · ${item.cleaned.reencoded ? 're-encoded because areas were covered or rotation was fixed' : 'image data unchanged (lossless)'}`),
+    el('p', { class: 'muted small diff-file' }, `${item.cleaned.name} · ${formatBytes(item.cleaned.blob.size)} · ${item.cleaned.reencoded ? 're-encoded because areas were covered or rotation was fixed' : 'image data unchanged (lossless)'}`),
   );
-  $<HTMLButtonElement>('download-one').onclick = () => download(item.cleaned!.blob, item.cleaned!.name);
 }
 
 // ------------------------------------------------------------------ preview + boxes
@@ -346,10 +497,7 @@ function renderBoxes() {
 
 function boxesChanged() {
   const item = current();
-  if (item?.cleaned) {
-    item.cleaned = undefined; // must re-clean with the new redactions
-    renderDiff(item);
-  }
+  if (item?.cleaned) item.cleaned = undefined; // must re-clean with the new redactions
   renderBoxes();
   schedulePreview();
   renderRows();
@@ -365,7 +513,7 @@ function toImage(e: PointerEvent) {
 
 overlay.addEventListener('pointerdown', (e) => {
   const item = current();
-  if (!item?.bitmap) return;
+  if (!item?.bitmap || !redactOpen) return;
   e.preventDefault();
   try {
     overlay.setPointerCapture(e.pointerId);
@@ -400,6 +548,10 @@ overlay.addEventListener('pointermove', (e) => {
   const W = item.bitmap.width;
   const H = item.bitmap.height;
   if (!drag) {
+    if (!redactOpen) {
+      overlay.style.cursor = '';
+      return;
+    }
     const tol = 9 / displayScale();
     let cursor = 'crosshair';
     for (const b of item.boxes) {
@@ -491,18 +643,12 @@ strength.addEventListener('input', () => {
 function invalidateAllRedacted() {
   let changed = false;
   for (const i of items) if (i.cleaned && i.boxes.length) (i.cleaned = undefined), (changed = true);
-  if (changed) {
-    renderRows();
-    const item = current();
-    if (item) renderDiff(item);
-  }
+  if (changed) renderRows();
 }
 for (const opt of [optColor, optRotate]) {
   opt.addEventListener('change', () => {
     for (const i of items) i.cleaned = undefined;
     renderRows();
-    const item = current();
-    if (item) renderDiff(item);
   });
 }
 
@@ -607,10 +753,16 @@ $('clean-all').addEventListener('click', async () => {
   for (const item of items) if (!item.cleaned) await cleanItem(item);
   btn.disabled = false;
   renderRows();
+});
+
+$('clean-one').addEventListener('click', async () => {
   const item = current();
-  if (item) renderDiff(item);
-  const done = items.filter((i) => i.cleaned);
-  if (done.length === 1 && items.length === 1) $('diff-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (!item || item.busy) return;
+  if (!item.cleaned) {
+    await cleanItem(item);
+    renderRows();
+  }
+  if (item.cleaned) download(item.cleaned.blob, item.cleaned.name);
 });
 
 $('zip').addEventListener('click', async () => {
@@ -633,8 +785,12 @@ $('clear').addEventListener('click', () => {
   selectedId = null;
   workspace.hidden = true;
   detail.hidden = true;
-  drop.classList.remove('compact');
+  intro.hidden = false;
+  facts.hidden = false;
+  setRedact(false);
+  setOptions(false);
   rows.replaceChildren();
+  drop.focus();
 });
 
 function download(blob: Blob, name: string) {
