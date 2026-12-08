@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="See what your photos reveal (GPS location, camera serial numbers, dates) and remove it before you share. Blur faces and plates on your device. Nothing is uploaded." />
+    <meta name="theme-color" content="#0f766e" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <title>Photo Scrub: remove hidden photo metadata and blur faces, on your device</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="./" aria-label="Photo Scrub home">
+          <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect x="2" y="6" width="28" height="21" rx="5" fill="#0f766e"/><circle cx="16" cy="16.5" r="6" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M9 3.5h6l1.5 2.5h-9z" fill="#0f766e"/><path d="M22 23l6 6" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/></svg>
+          <span>Photo Scrub</span>
+        </a>
+        <span class="badge" title="Everything happens in this browser tab"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z" fill="currentColor"/></svg> Nothing leaves your device</span>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="hero">
+        <h1>See what your photos give away. <span>Remove it before you share.</span></h1>
+        <p class="lede">Photos carry hidden details: where they were taken, the camera's serial number, the exact time, sometimes a preview of the uncropped original. Photo Scrub shows you what is there, strips it without touching the pixels, and lets you blur faces and number plates, all inside this tab.</p>
+      </section>
+
+      <section id="drop" class="drop" tabindex="0" role="button" aria-label="Add photos: drop files here or press Enter to choose">
+        <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,.jpg,.jpeg,.png,.webp" multiple hidden />
+        <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true"><rect x="5" y="10" width="38" height="28" rx="6" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="17" cy="20" r="3.5" fill="currentColor"/><path d="M8 34l10-9 7 6 6-5 9 8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></svg>
+        <p class="drop-title">Drop photos here, or <u>choose files</u></p>
+        <p class="drop-sub">JPEG, PNG, WebP and HEIC · as many as you like</p>
+        <button id="sample" type="button" class="btn btn-ghost">Try a sample photo</button>
+      </section>
+
+      <section id="workspace" class="workspace" hidden>
+        <div class="toolbar">
+          <div class="options">
+            <label class="switch"><input type="checkbox" id="opt-color" checked /><span>Keep colour profile</span></label>
+            <label class="switch"><input type="checkbox" id="opt-rotate" /><span>Fix rotation (re-encodes)</span></label>
+          </div>
+          <div class="actions">
+            <button id="clear" type="button" class="btn btn-ghost">Clear</button>
+            <button id="zip" type="button" class="btn btn-ghost" disabled>Download ZIP</button>
+            <button id="clean-all" type="button" class="btn btn-primary">Clean all</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="files" aria-label="Photos">
+            <thead><tr><th scope="col">Photo</th><th scope="col">What it reveals</th><th scope="col">Status</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+
+        <div id="detail" class="detail" hidden>
+          <div class="panel editor-panel">
+            <div class="panel-head">
+              <h2 id="detail-name">Photo</h2>
+              <span class="muted" id="detail-dims"></span>
+            </div>
+            <div class="editor" id="editor">
+              <canvas id="preview" aria-label="Photo preview with redactions"></canvas>
+              <div id="overlay" class="overlay" aria-hidden="true"></div>
+            </div>
+            <p class="hint">Drag on the photo to cover a face, plate or address. Drag a box to move it, its corners to resize.</p>
+            <div class="redact-controls">
+              <div class="row">
+                <button id="detect" type="button" class="btn btn-ghost">Find faces</button>
+                <button id="add-box" type="button" class="btn btn-ghost">Add box</button>
+                <button id="del-box" type="button" class="btn btn-ghost" disabled>Delete box</button>
+                <button id="clear-boxes" type="button" class="btn btn-ghost" disabled>Remove all</button>
+              </div>
+              <div class="row">
+                <label class="field">Effect
+                  <select id="effect">
+                    <option value="blur">Strong blur</option>
+                    <option value="solid">Solid box</option>
+                    <option value="pixelate">Pixelate</option>
+                  </select>
+                </label>
+                <label class="field grow" id="strength-field"><span>Strength <output id="strength-val">8</output> / 10</span>
+                  <input id="strength" type="range" min="1" max="10" value="8" />
+                </label>
+              </div>
+              <p id="detect-status" class="status-line" role="status"></p>
+              <p class="note">Weak blur or big-pixel mosaics can sometimes be partly undone or recognised. For anything sensitive, use a solid box. Covering an area re-encodes the photo, which is unavoidable once pixels change.</p>
+            </div>
+          </div>
+
+          <div class="side">
+            <div class="panel" id="reveals-panel">
+              <div class="panel-head"><h2>What this photo reveals</h2></div>
+              <div id="reveals"></div>
+            </div>
+            <div class="panel" id="diff-panel" hidden>
+              <div class="panel-head"><h2>Before and after</h2><span id="diff-sum" class="muted"></span></div>
+              <div id="diff"></div>
+              <button id="download-one" type="button" class="btn btn-primary wide">Download cleaned photo</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="facts">
+        <div>
+          <h3>Nothing is uploaded</h3>
+          <p>There is no server. Files are read, cleaned and saved by this page in your browser. It works offline once loaded, and you can check the network tab yourself.</p>
+        </div>
+        <div>
+          <h3>Lossless by default</h3>
+          <p>JPEG, PNG and WebP are cleaned by rewriting the file's blocks, so the image data stays byte-for-byte identical. Pixels are only re-encoded when you cover an area or fix rotation.</p>
+        </div>
+        <div>
+          <h3>Faces stay on your device</h3>
+          <p>Face finding uses a small MediaPipe model bundled with the page. It is a helper and can miss faces, so always look before you share, and draw boxes yourself where needed.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="wrap footer">
+      <p>Photo Scrub is open source (MIT). It removes EXIF, GPS, XMP, IPTC, comments, embedded thumbnails and PNG/WebP text chunks. It cannot remove what is visible in the picture itself, such as street signs or reflections.</p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
