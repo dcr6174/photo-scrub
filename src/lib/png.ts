@@ -27,9 +27,12 @@ export function parsePng(b: Uint8Array): PngChunk[] {
     if (p + 12 + len > b.length) throw new Error(`Corrupt PNG: chunk ${type} overruns file`);
     chunks.push({ type, offset: p, length: 12 + len, data: b.subarray(p + 8, p + 8 + len) });
     p += 12 + len;
-    if (type === 'IEND') break;
+    if (type === 'IEND') {
+      if (len !== 0) throw new Error('Corrupt PNG: invalid IEND length');
+      return chunks;
+    }
   }
-  return chunks;
+  throw new Error('Incomplete PNG: missing IEND chunk');
 }
 
 /** Chunks that describe how to display colours/size correctly; kept when keepColor is on. */

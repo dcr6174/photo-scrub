@@ -1,5 +1,9 @@
 # Photo Scrub
 
+Check a photo for hidden details and download a cleaned copy. Choose **Try a sample photo**, inspect the fictional location and camera details, then select **Clean & download**. Reopen `sample-holiday-clean.jpg` to check the result. Look for visible names or faces separately.
+
+If a PNG is missing its end marker, get a complete copy of the original before cleaning. For local development, use Node.js 22 and npm.
+
 **See what your photos give away. Remove it before you share.**
 
 Photos carry hidden details: GPS coordinates, the camera's serial number, the exact time they were taken, the owner's name, and sometimes a small preview of the uncropped original. Photo Scrub shows you what is in each file in plain language, strips it without touching the pixels, and lets you blur or cover faces and number plates, all inside your browser tab.
@@ -35,9 +39,9 @@ Photos carry hidden details: GPS coordinates, the camera's serial number, the ex
 ## Develop
 
 ```bash
-npm install
+npm ci
 npm run dev       # local server (copies the MediaPipe wasm runtime into public/ first)
-npm test          # 55 unit tests
+npm test          # unit tests
 npm run build     # static site in dist/
 npm run sample    # regenerate the fictional sample photo and test fixtures (Python + Pillow)
 ```
