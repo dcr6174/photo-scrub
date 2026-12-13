@@ -216,3 +216,10 @@ describe('cleanBytes dispatcher', () => {
     expect(() => cleanBytes(new Uint8Array(20))).toThrow(/Unsupported/);
   });
 });
+
+it('flags a missing IEND and refuses to export a truncated PNG', () => {
+  const truncated = png.slice(0, -12);
+  expect(inspect(truncated).error).toMatch(/IEND/);
+  expect(() => cleanBytes(truncated)).toThrow(/IEND/);
+  expect(() => cleanBytes(png.slice(0, 8))).toThrow(/IEND/);
+});
